@@ -22,7 +22,36 @@ data class Update(
 @Serializable
 data class Message(
     val chat: Chat,
-    val text: String? = null
+    val text: String? = null,
+    val document: Document? = null,
+    val photo: List<PhotoSize>? = null,
+)
+@Serializable
+data class PhotoSize(
+    @SerialName("file_id")
+    val fileId: String,
+    @SerialName("file_unique_id")
+    val fileUniqueId: String,
+    val width: Int,
+    val height: Int,
+    @SerialName("file_size")
+    val fileSize: Long? = null,
+)
+@Serializable
+data class SendPhotoResponse(
+    @SerialName("ok")
+    val ok: Boolean,
+    @SerialName("result")
+    val result: Message? = null,
+)
+@Serializable
+data class Document(
+    @SerialName("file_id")
+    val fileId: String,
+    @SerialName("file_name")
+    val fileName: String? = null,
+    @SerialName("file_size")
+    val fileSize: Long? = null,
 )
 
 @Serializable
@@ -49,6 +78,32 @@ data class SendMessageRequest(
     val text: String,
     @SerialName("reply_markup")
     val replyMarkup: ReplyMarkup? = null
+)
+
+@Serializable
+data class GetFileRequest(
+    @SerialName("file_id")
+    val fileId: String,
+)
+
+@Serializable
+data class GetFileResponse(
+    @SerialName("ok")
+    val ok: Boolean,
+    @SerialName("result")
+    val result: TelegramFile? = null,
+)
+
+@Serializable
+data class TelegramFile(
+    @SerialName("file_id")
+    val fileId: String,
+    @SerialName("file_unique_id")
+    val fileUniqueId: String,
+    @SerialName("file_size")
+    val fileSize: Long,
+    @SerialName("file_path")
+    val filePath: String,
 )
 
 @Serializable
@@ -143,7 +198,7 @@ class LearnWordsTrainer(private val fileName: String = "words.txt") {
         return Statistics(totalCount, learnedCount, percent)
     }
 
-    private fun loadDictionary(): List<Word> {
+    private fun loadDictionary(): MutableList<Word> {
         val wordsFile = File(fileName)
         val dictionary = mutableListOf<Word>()
 
@@ -194,5 +249,91 @@ class LearnWordsTrainer(private val fileName: String = "words.txt") {
         saveDictionary(dictionary)
         question = null
     }
+
+    fun importWords(file: File): Int {
+        var addedCount = 0
+        try {
+            for (line in file.readLines()) {
+                val parts = line.split(SEPARATOR)
+                if (parts.size < 2) continue
+
+                val original = parts[0].trim()
+                val translate = parts[1].trim()
+                if (original.isEmpty() || translate.isEmpty()) continue
+
+                val alreadyExists = dictionary.any { it.original.equals(original, ignoreCase = true) }
+                if (alreadyExists) continue
+
+                dictionary.add(Word(original = original, translate = translate))
+                addedCount++
+            }
+        } catch (e: IOException) {
+            println("Ошибка при чтении файла импорта: ${e.message}")
+        }
+
+        if (addedCount > 0) saveDictionary(dictionary)
+        return addedCount
+    }
 }
 
+data class ImageHint(
+    val word: String,
+    val path: String,
+    var fileId: String? = null,
+)
+
+class ImageHints(private val fileName: String = "images.txt") {
+    companion object {
+        private const val SEPARATOR = "|"
+    }
+
+    private val hints = load()
+
+    fun hintFor(word: String): ImageHint? {
+        return hints.find { it.word.equals(word, ignoreCase = true) }
+    }
+
+    fun saveFileId(word: String, fileId: String) {
+        val hint = hintFor(word) ?: return
+        hint.fileId = fileId
+        save()
+    }
+
+    private fun load(): MutableList<ImageHint> {
+        val file = File(fileName)
+        if (!file.exists()) {
+            file.writeText(
+                """
+                hello|images/hello.jpg|
+                dog|images/dog.jpg|
+                cat|images/cat.jpg|
+                house|images/house.jpg|
+                """.trimIndent() + "\n"
+            )
+        }
+
+        val result = mutableListOf<ImageHint>()
+        for (line in file.readLines()) {
+            if (line.isBlank()) continue
+            val parts = line.split(SEPARATOR)
+            if (parts.size < 2) continue
+
+            val word = parts[0].trim()
+            val path = parts[1].trim()
+            if (word.isEmpty() || path.isEmpty()) continue
+
+            val fileId = parts.getOrNull(2)?.trim()?.takeIf { it.isNotEmpty() }
+            result.add(ImageHint(word, path, fileId))
+        }
+        return result
+    }
+
+    private fun save() {
+        val content = buildString {
+            for (hint in hints) {
+                append("${hint.word}|${hint.path}|${hint.fileId.orEmpty()}\n")
+            }
+        }
+        File(fileName).writeText(content)
+    }
+}
