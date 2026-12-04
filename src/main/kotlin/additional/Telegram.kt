@@ -1,5 +1,8 @@
 package org.example.additional
 
+import java.io.File
+import kotlinx.serialization.json.Json
+
 fun main(args: Array<String>) {
     if (args.isEmpty()) {
         println("Ошибка: передайте токен бота как аргумент!")
@@ -8,7 +11,9 @@ fun main(args: Array<String>) {
 
     val botToken = args[0]
     val telegramBotService = TelegramBotService(botToken)
-    val trainer = mutableMapOf<Long, LearnWordsTrainer>()
+    val trainers = mutableMapOf<Long, LearnWordsTrainer>()
+    val imageHints = ImageHints()
+    val json = Json { ignoreUnknownKeys = true }
 
     var offset: Long = 0L
 
@@ -18,66 +23,103 @@ fun main(args: Array<String>) {
             val updates = telegramBotService.getUpdates(offset)
             updates.forEach { update ->
                 offset = update.updateId + 1
-
-                val chatId = update.message?.chat?.id
-                val messageText = update.message?.text
-                val callbackChatId = update.callbackQuery?.from?.id
-                val callbackData = update.callbackQuery?.data
-
-                val userId = chatId ?: callbackChatId ?: return@forEach
-
-                val trainer = trainer.getOrPut(userId) { LearnWordsTrainer("$userId.txt") }
-
-                if (chatId != null) {
-                    when (messageText) {
-                        "/start" -> telegramBotService.sendMenu(chatId)
-                        "Hello" -> telegramBotService.sendMessage(chatId, "Hello")
-                    }
-                }
-
-                if (callbackChatId != null) {
-                    when {
-                        callbackData == TelegramBotService.LEARN_WORDS_CLICKED -> {
-                            checkNextQuestionAndSend(trainer, telegramBotService, callbackChatId)
-                        }
-
-                        callbackData == TelegramBotService.STATISTICS_CLICKED -> {
-                            val statistics = trainer.getStatistics()
-                            telegramBotService.sendMessage(
-                                callbackChatId,
-                                "Выучено ${statistics.learnedCount} из ${statistics.totalCount} слов | ${statistics.percent}%"
-                            )
-                        }
-
-                        callbackData != null && callbackData.startsWith(TelegramBotService.CALLBACK_DATA_ANSWER_PREFIX) -> {
-                            val userAnswerIndex = callbackData
-                                .substringAfter(TelegramBotService.CALLBACK_DATA_ANSWER_PREFIX)
-                                .toInt()
-                            if (trainer.checkAnswer(userAnswerIndex)) {
-                                telegramBotService.sendMessage(callbackChatId, "Правильно!")
-                            } else {
-                                val correctAnswer = trainer.question?.correctAnswer
-                                telegramBotService.sendMessage(
-                                    callbackChatId,
-                                    "Неправильно! ${correctAnswer?.original} - это ${correctAnswer?.translate}"
-                                )
-                            }
-
-                            checkNextQuestionAndSend(trainer, telegramBotService, callbackChatId)
-                        }
-
-                        callbackData == TelegramBotService.RESET_CLICKED -> {
-                            trainer.resetProgress()
-                            telegramBotService.sendMessage(
-                                callbackChatId,
-                                "Прогресс сброшен! Начинаем сначала."
-                            )
-                        }
-                    }
-                }
+                handleUpdate(update, json, telegramBotService, trainers, imageHints)
             }
         } catch (e: Exception) {
             println("Ошибка сети: ${e.message}")
+        }
+    }
+}
+
+
+fun handleUpdate(
+    update: Update,
+    json: Json,
+    telegramBotService: TelegramBotService,
+    trainers: MutableMap<Long, LearnWordsTrainer>,
+    imageHints: ImageHints,
+) {
+    val chatId = update.message?.chat?.id
+    val messageText = update.message?.text
+    val document = update.message?.document
+    val callbackChatId = update.callbackQuery?.from?.id
+    val callbackData = update.callbackQuery?.data
+
+    val userId = chatId ?: callbackChatId ?: return
+
+    val trainer = trainers.getOrPut(userId) { LearnWordsTrainer("$userId.txt") }
+
+    if (chatId != null && document != null) {
+        val jsonResponse = telegramBotService.getFile(document.fileId, json)
+        println(jsonResponse)
+        val response: GetFileResponse = json.decodeFromString(jsonResponse)
+        val telegramFile = response.result
+        if (telegramFile == null) {
+            telegramBotService.sendMessage(chatId, "Не удалось получить файл")
+            return
+        }
+
+        telegramBotService.downloadFile(telegramFile.filePath, telegramFile.fileUniqueId)
+        val downloadedFile = File(telegramFile.fileUniqueId)
+        val addedCount = trainer.importWords(downloadedFile)
+        downloadedFile.delete()
+
+        if (addedCount > 0) {
+            telegramBotService.sendMessage(chatId, "Добавлено новых слов: $addedCount")
+        } else {
+            telegramBotService.sendMessage(
+                chatId,
+                "Новых слов не найдено. Формат файла: одно слово на строку — слово|перевод"
+            )
+        }
+        return
+    }
+
+    if (chatId != null) {
+        when (messageText) {
+            "/start" -> telegramBotService.sendMenu(chatId)
+            "Hello" -> telegramBotService.sendMessage(chatId, "Hello")
+        }
+    }
+
+    if (callbackChatId != null) {
+        when {
+            callbackData == TelegramBotService.LEARN_WORDS_CLICKED -> {
+                checkNextQuestionAndSend(trainer, telegramBotService, callbackChatId, imageHints)
+            }
+
+            callbackData == TelegramBotService.STATISTICS_CLICKED -> {
+                val statistics = trainer.getStatistics()
+                telegramBotService.sendMessage(
+                    callbackChatId,
+                    "Выучено ${statistics.learnedCount} из ${statistics.totalCount} слов | ${statistics.percent}%"
+                )
+            }
+
+            callbackData != null && callbackData.startsWith(TelegramBotService.CALLBACK_DATA_ANSWER_PREFIX) -> {
+                val userAnswerIndex = callbackData
+                    .substringAfter(TelegramBotService.CALLBACK_DATA_ANSWER_PREFIX)
+                    .toInt()
+                if (trainer.checkAnswer(userAnswerIndex)) {
+                    telegramBotService.sendMessage(callbackChatId, "Правильно!")
+                } else {
+                    val correctAnswer = trainer.question?.correctAnswer
+                    telegramBotService.sendMessage(
+                        callbackChatId,
+                        "Неправильно! ${correctAnswer?.original} - это ${correctAnswer?.translate}"
+                    )
+                }
+
+                checkNextQuestionAndSend(trainer, telegramBotService, callbackChatId, imageHints)
+            }
+
+            callbackData == TelegramBotService.RESET_CLICKED -> {
+                trainer.resetProgress()
+                telegramBotService.sendMessage(
+                    callbackChatId,
+                    "Прогресс сброшен! Начинаем сначала."
+                )
+            }
         }
     }
 }
@@ -86,11 +128,21 @@ fun checkNextQuestionAndSend(
     trainer: LearnWordsTrainer,
     telegramBotService: TelegramBotService,
     chatId: Long,
+    imageHints: ImageHints,
 ) {
     val question = trainer.getNextQuestion()
     if (question == null) {
         telegramBotService.sendMessage(chatId, "Вы выучили все слова в базе")
-    } else {
-        telegramBotService.sendQuestion(chatId, question)
+        return
     }
+
+    val hint = imageHints.hintFor(question.correctAnswer.original)
+    if (hint != null) {
+        val fileId = telegramBotService.sendWordHint(chatId, hint.path, hint.fileId)
+        if (fileId != null && hint.fileId.isNullOrBlank()) {
+            imageHints.saveFileId(hint.word, fileId)
+        }
+    }
+
+    telegramBotService.sendQuestion(chatId, question)
 }
