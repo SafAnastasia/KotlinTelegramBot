@@ -336,4 +336,5 @@ class ImageHints(private val fileName: String = "images.txt") {
         }
         File(fileName).writeText(content)
     }
+
 }
