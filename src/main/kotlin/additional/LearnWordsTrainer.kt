@@ -4,6 +4,10 @@ import java.io.File
 import java.io.IOException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
+import java.awt.Color
+import java.awt.Font
+import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
 
 @Serializable
 data class Response(
@@ -21,6 +25,8 @@ data class Update(
 
 @Serializable
 data class Message(
+    @SerialName("message_id")
+    val messageId: Long? = null,
     val chat: Chat,
     val text: String? = null,
     val document: Document? = null,
@@ -67,7 +73,8 @@ data class Chat(
 data class CallbackQuery(
     val id: String,
     val from: From,
-    val data: String? = null
+    val data: String? = null,
+    val message: Message? = null
 )
 
 @Serializable
@@ -82,6 +89,33 @@ data class SendMessageRequest(
     val text: String,
     @SerialName("reply_markup")
     val replyMarkup: ReplyMarkup? = null
+)
+@Serializable
+data class SendMessageResponse(
+    val ok: Boolean,
+    @SerialName("error_code")
+    val errorCode: Int? = null,
+    val description: String? = null,
+    val result: Message? = null,
+)
+@Serializable
+data class EditMessageRequest(
+    @SerialName("chat_id")
+    val chatId: Long,
+    @SerialName("message_id")
+    val messageId: Long,
+    val text: String,
+    @SerialName("reply_markup")
+    val replyMarkup: ReplyMarkup? = null
+)
+
+@Serializable
+data class EditMessageResponse(
+    val ok: Boolean,
+    @SerialName("error_code")
+    val errorCode: Int? = null,
+    val description: String? = null,
+    val result: Message? = null,
 )
 
 @Serializable
@@ -329,9 +363,39 @@ class ImageHints(private val fileName: String = "images.txt") {
             if (word.isEmpty() || path.isEmpty()) continue
 
             val fileId = parts.getOrNull(2)?.trim()?.takeIf { it.isNotEmpty() }
-            result.add(ImageHint(word, path, fileId))
+            val hint = ImageHint(word, path, fileId)
+            ensureHintImage(hint.path, hint.word)
+            result.add(hint)
         }
         return result
+    }
+    private fun ensureHintImage(path: String, word: String) {
+        val file = File(path)
+        if (file.exists()) return
+        file.parentFile?.mkdirs()
+        try {
+            val width = 640
+            val height = 480
+            val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+            val graphics = image.createGraphics()
+            try {
+                graphics.color = Color(255, 214, 102)
+                graphics.fillRect(0, 0, width, height)
+                graphics.color = Color.WHITE
+                graphics.fillRect(80, 110, 480, 260)
+                graphics.color = Color(20, 50, 110)
+                graphics.font = Font("SansSerif", Font.BOLD, 72)
+                val label = word.lowercase()
+                val textWidth = graphics.fontMetrics.stringWidth(label)
+                graphics.drawString(label, (width - textWidth) / 2, 270)
+            } finally {
+                graphics.dispose()
+            }
+            ImageIO.write(image, "jpg", file)
+            println("Создана картинка-подсказка: ${file.path}")
+        } catch (e: Exception) {
+            println("Не удалось создать картинку $path: ${e.message}")
+        }
     }
 
     private fun save() {

@@ -1,18 +1,19 @@
 package org.example.additional
 
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.InputStream
+import java.math.BigInteger
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.encodeToString
-import java.math.BigInteger
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.Random
+import java.util.*
+import java.util.concurrent.ConcurrentHashMap
 
 
 class TelegramBotService(private val botToken: String) {
@@ -21,6 +22,7 @@ class TelegramBotService(private val botToken: String) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    private val lastMessageIds = ConcurrentHashMap<Long, Long>()
     companion object {
         const val STATISTICS_CLICKED = "statistics"
         const val LEARN_WORDS_CLICKED = "learn_words"
@@ -39,15 +41,37 @@ class TelegramBotService(private val botToken: String) {
         return telegramResponse.result
     }
 
-    private fun sendRequest(requestBody: String) {
-        val request: HttpRequest = HttpRequest.newBuilder()
-            .uri(URI.create("$baseUrl/sendMessage"))
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(requestBody))
-            .build()
-        val response: HttpResponse<String> =
-            client.send(request, HttpResponse.BodyHandlers.ofString())
-        println("Ответ: ${response.body()}")
+    fun lastMessageId(chatId: Long): Long? = lastMessageIds[chatId]
+
+    fun rememberMessageId(chatId: Long, messageId: Long?) {
+        if (messageId != null) {
+            lastMessageIds[chatId] = messageId
+        }
+    }
+
+    private fun sendRequest(chatId: Long, requestBody: String): Long? {
+        return try {
+            val request: HttpRequest = HttpRequest.newBuilder()
+                .uri(URI.create("$baseUrl/sendMessage"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody))
+                .build()
+            val response: HttpResponse<String> =
+                client.send(request, HttpResponse.BodyHandlers.ofString())
+            println("Ответ: ${response.body()}")
+            val parsed = json.decodeFromString<SendMessageResponse>(response.body())
+            if (!parsed.ok) {
+                println("Не удалось отправить сообщение: ${parsed.description}")
+                null
+            } else {
+                val messageId = parsed.result?.messageId
+                rememberMessageId(chatId, messageId)
+                messageId
+            }
+        } catch (e: Exception) {
+            println("Не удалось отправить сообщение: ${e.message}")
+            null
+        }
     }
 
     fun sendMessage(chatId: Long, text: String) {
@@ -57,10 +81,64 @@ class TelegramBotService(private val botToken: String) {
                 text = text
             )
         )
-        sendRequest(requestBody)
+        sendRequest(chatId, requestBody)
     }
 
     fun sendQuestion(chatId: Long, question: Question) {
+        val requestBody = json.encodeToString(
+            SendMessageRequest(
+                chatId = chatId,
+                text = question.correctAnswer.original,
+                replyMarkup = questionReplyMarkup(question)
+            )
+        )
+        sendRequest(chatId, requestBody)
+    }
+    fun editMessage(
+        chatId: Long,
+        messageId: Long,
+        text: String,
+        replyMarkup: ReplyMarkup? = null,
+    ): Boolean {
+        return try {
+            val requestBody = json.encodeToString(
+                EditMessageRequest(
+                    chatId = chatId,
+                    messageId = messageId,
+                    text = text,
+                    replyMarkup = replyMarkup
+                )
+            )
+            val request: HttpRequest = HttpRequest.newBuilder()
+                .uri(URI.create("$baseUrl/editMessageText"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody))
+                .build()
+            val response: HttpResponse<String> =
+                client.send(request, HttpResponse.BodyHandlers.ofString())
+            val parsed = json.decodeFromString<EditMessageResponse>(response.body())
+            if (!parsed.ok) {
+                println("Не удалось отредактировать сообщение: ${parsed.description}")
+                false
+            } else {
+                rememberMessageId(chatId, messageId)
+                true
+            }
+        } catch (e: Exception) {
+            println("Не удалось отредактировать сообщение: ${e.message}")
+            false
+        }
+    }
+
+    fun editQuestion(chatId: Long, messageId: Long, question: Question): Boolean {
+        return editMessage(
+            chatId = chatId,
+            messageId = messageId,
+            text = question.correctAnswer.original,
+            replyMarkup = questionReplyMarkup(question)
+        )
+    }
+    private fun questionReplyMarkup(question: Question): ReplyMarkup {
         val keyboard = question.variants.mapIndexed { index, word ->
             listOf(
                 InlineKeyboardButton(
@@ -69,16 +147,7 @@ class TelegramBotService(private val botToken: String) {
                 )
             )
         }
-
-        val requestBody = json.encodeToString(
-            SendMessageRequest(
-                chatId = chatId,
-                text = question.correctAnswer.original,
-                replyMarkup = ReplyMarkup(inlineKeyboard = keyboard)
-            )
-        )
-
-        sendRequest(requestBody)
+        return ReplyMarkup(inlineKeyboard = keyboard)
     }
 
     fun sendMenu(chatId: Long) {
@@ -110,7 +179,7 @@ class TelegramBotService(private val botToken: String) {
                 )
             )
         )
-        sendRequest(requestBody)
+        sendRequest(chatId, requestBody)
     }
 
     fun getFile(fileId: String, json: Json): String {
@@ -185,51 +254,29 @@ class TelegramBotService(private val botToken: String) {
     fun sendWordHint(chatId: Long, imagePath: String, fileId: String?): String? {
         if (!fileId.isNullOrBlank()) {
             try {
-
                 val byIdResponse = decodeSendPhotoResponse(
-
                     sendPhotoByFileId(fileId, chatId, hasSpoiler = true)
-
                 )
-
                 if (byIdResponse.ok) {
-
                     return photoFileId(byIdResponse) ?: fileId
-
                 }
-
                 if (!isInvalidFileIdError(byIdResponse)) {
-
                     println("Не удалось отправить подсказку по file_id: ${byIdResponse.description}")
-
                     return fileId
-
                 }
-
                 println("Недействительный file_id, загружаю файл заново: ${byIdResponse.description}")
 
             } catch (e: Exception) {
-
                 println("Не удалось отправить подсказку по file_id: ${e.message}")
-
                 return fileId
-
             }
-
         }
-
         return try {
-
             sendLocalHintPhoto(chatId, imagePath)
-
         } catch (e: Exception) {
-
             println("Не удалось отправить подсказку: ${e.message}")
-
             null
-
         }
-
     }
 
     private fun sendLocalHintPhoto(chatId: Long, imagePath: String): String? {
@@ -246,7 +293,6 @@ class TelegramBotService(private val botToken: String) {
         }
         return photoFileId(response)
     }
-
 
     private fun decodeSendPhotoResponse(body: String): SendPhotoResponse {
         return json.decodeFromString(body)
@@ -265,23 +311,6 @@ class TelegramBotService(private val botToken: String) {
     }
 }
 
-val file = File(imagePath)
-if (!file.exists()) {
-    println("Картинка не найдена: $imagePath")
-    return null
-}
-
-val body = sendPhoto(file, chatId, hasSpoiler = true)
-return try {
-    val response = json.decodeFromString<SendPhotoResponse>(body)
-    response.result?.photo?.lastOrNull()?.fileId
-} catch (e: Exception) {
-    println("Не удалось прочитать file_id: ${e.message}")
-    null
-}
-}
-
-}
 private fun HttpRequest.Builder.postMultipartFormData(
     boundary: String,
     data: Map<String, Any>,
