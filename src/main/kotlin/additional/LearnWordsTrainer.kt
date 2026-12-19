@@ -41,9 +41,13 @@ data class PhotoSize(
 data class SendPhotoResponse(
     @SerialName("ok")
     val ok: Boolean,
+    @SerialName("error_code")
+    val errorCode: Int? = null,
+    val description: String? = null,
     @SerialName("result")
     val result: Message? = null,
 )
+
 @Serializable
 data class Document(
     @SerialName("file_id")
@@ -293,9 +297,11 @@ class ImageHints(private val fileName: String = "images.txt") {
         return hints.find { it.word.equals(word, ignoreCase = true) }
     }
 
-    fun saveFileId(word: String, fileId: String) {
+    fun saveFileId(word: String, fileId: String?) {
         val hint = hintFor(word) ?: return
-        hint.fileId = fileId
+        val normalized = fileId?.takeIf { it.isNotBlank() }
+        if (hint.fileId == normalized) return
+        hint.fileId = normalized
         save()
     }
 

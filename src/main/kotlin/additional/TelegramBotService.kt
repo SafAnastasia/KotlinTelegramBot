@@ -184,25 +184,102 @@ class TelegramBotService(private val botToken: String) {
 
     fun sendWordHint(chatId: Long, imagePath: String, fileId: String?): String? {
         if (!fileId.isNullOrBlank()) {
-            sendPhotoByFileId(fileId, chatId, hasSpoiler = true)
-            return fileId
+            try {
+
+                val byIdResponse = decodeSendPhotoResponse(
+
+                    sendPhotoByFileId(fileId, chatId, hasSpoiler = true)
+
+                )
+
+                if (byIdResponse.ok) {
+
+                    return photoFileId(byIdResponse) ?: fileId
+
+                }
+
+                if (!isInvalidFileIdError(byIdResponse)) {
+
+                    println("Не удалось отправить подсказку по file_id: ${byIdResponse.description}")
+
+                    return fileId
+
+                }
+
+                println("Недействительный file_id, загружаю файл заново: ${byIdResponse.description}")
+
+            } catch (e: Exception) {
+
+                println("Не удалось отправить подсказку по file_id: ${e.message}")
+
+                return fileId
+
+            }
+
         }
 
+        return try {
+
+            sendLocalHintPhoto(chatId, imagePath)
+
+        } catch (e: Exception) {
+
+            println("Не удалось отправить подсказку: ${e.message}")
+
+            null
+
+        }
+
+    }
+
+    private fun sendLocalHintPhoto(chatId: Long, imagePath: String): String? {
         val file = File(imagePath)
         if (!file.exists()) {
             println("Картинка не найдена: $imagePath")
             return null
         }
 
-        val body = sendPhoto(file, chatId, hasSpoiler = true)
-        return try {
-            val response = json.decodeFromString<SendPhotoResponse>(body)
-            response.result?.photo?.lastOrNull()?.fileId
-        } catch (e: Exception) {
-            println("Не удалось прочитать file_id: ${e.message}")
-            null
+        val response = decodeSendPhotoResponse(sendPhoto(file, chatId, hasSpoiler = true))
+        if (!response.ok) {
+            println("Не удалось загрузить подсказку: ${response.description}")
+            return null
         }
+        return photoFileId(response)
     }
+
+
+    private fun decodeSendPhotoResponse(body: String): SendPhotoResponse {
+        return json.decodeFromString(body)
+    }
+
+    private fun photoFileId(response: SendPhotoResponse): String? {
+        return response.result?.photo?.lastOrNull()?.fileId
+    }
+
+    private fun isInvalidFileIdError(response: SendPhotoResponse): Boolean {
+        val description = response.description ?: return false
+        return description.contains("file identifier", ignoreCase = true) ||
+                description.contains("file_id", ignoreCase = true) ||
+                description.contains("file id", ignoreCase = true)
+
+    }
+}
+
+val file = File(imagePath)
+if (!file.exists()) {
+    println("Картинка не найдена: $imagePath")
+    return null
+}
+
+val body = sendPhoto(file, chatId, hasSpoiler = true)
+return try {
+    val response = json.decodeFromString<SendPhotoResponse>(body)
+    response.result?.photo?.lastOrNull()?.fileId
+} catch (e: Exception) {
+    println("Не удалось прочитать file_id: ${e.message}")
+    null
+}
+}
 
 }
 private fun HttpRequest.Builder.postMultipartFormData(

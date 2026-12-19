@@ -138,11 +138,15 @@ fun checkNextQuestionAndSend(
 
     val hint = imageHints.hintFor(question.correctAnswer.original)
     if (hint != null) {
-        val fileId = telegramBotService.sendWordHint(chatId, hint.path, hint.fileId)
-        if (fileId != null && hint.fileId.isNullOrBlank()) {
-            imageHints.saveFileId(hint.word, fileId)
+        try {
+            val fileId = telegramBotService.sendWordHint(chatId, hint.path, hint.fileId)
+            if (fileId != hint.fileId) {
+                imageHints.saveFileId(hint.word, fileId)
+            }
+        } catch (e: Exception) {
+            println("Не удалось отправить подсказку: ${e.message}")
         }
     }
-
     telegramBotService.sendQuestion(chatId, question)
 }
+
