@@ -1,5 +1,6 @@
-package org.example.additional
-
+import org.example.additional.DatabaseUserDictionary
+import org.example.additional.DictionaryDataSource
+import org.example.additional.SqlSafety
 import java.io.File
 import java.sql.DriverManager
 import kotlin.io.path.createTempDirectory

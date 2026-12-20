@@ -70,8 +70,8 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
 
     fun getSize(): Int {
         connection().use { connection ->
-            connection.createStatement().use { statement ->
-                statement.executeQuery("SELECT COUNT(*) FROM words").use { rs ->
+            connection.prepareStatement("SELECT COUNT(*) FROM words").use { statement ->
+                statement.executeQuery().use { rs ->
                     return if (rs.next()) rs.getInt(1) else 0
                 }
             }
@@ -193,40 +193,46 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
 
     private fun createTables() {
         connection().use { connection ->
-            connection.createStatement().use { statement ->
-                statement.executeUpdate("PRAGMA foreign_keys = ON")
-                statement.executeUpdate(
-                    """
-                    CREATE TABLE IF NOT EXISTS "words" (
-                        "id" integer PRIMARY KEY,
-                        "text" varchar UNIQUE,
-                        "translate" varchar
-                    );
-                    """.trimIndent()
-                )
-                statement.executeUpdate(
-                    """
-                    CREATE TABLE IF NOT EXISTS "users" (
-                        "id" integer PRIMARY KEY,
-                        "username" varchar,
-                        "created_at" timestamp,
-                        "chat_id" integer
-                    );
-                    """.trimIndent()
-                )
-                statement.executeUpdate(
-                    """
-                    CREATE TABLE IF NOT EXISTS "user_answers" (
-                        "user_id" integer,
-                        "word_id" integer,
-                        "correct_answer_count" integer,
-                        "updated_at" timestamp,
-                        PRIMARY KEY ("user_id", "word_id"),
-                        FOREIGN KEY ("user_id") REFERENCES "users" ("id"),
-                        FOREIGN KEY ("word_id") REFERENCES "words" ("id")
-                    );
-                    """.trimIndent()
-                )
+            connection.prepareStatement("PRAGMA foreign_keys = ON").use { statement ->
+                statement.execute()
+            }
+            connection.prepareStatement(
+                """
+                CREATE TABLE IF NOT EXISTS "words" (
+                    "id" integer PRIMARY KEY,
+                    "text" varchar UNIQUE,
+                    "translate" varchar
+                );
+                """.trimIndent()
+            ).use { statement ->
+                statement.executeUpdate()
+            }
+            connection.prepareStatement(
+                """
+                CREATE TABLE IF NOT EXISTS "users" (
+                    "id" integer PRIMARY KEY,
+                    "username" varchar,
+                    "created_at" timestamp,
+                    "chat_id" integer
+                );
+                """.trimIndent()
+            ).use { statement ->
+                statement.executeUpdate()
+            }
+            connection.prepareStatement(
+                """
+                CREATE TABLE IF NOT EXISTS "user_answers" (
+                    "user_id" integer,
+                    "word_id" integer,
+                    "correct_answer_count" integer,
+                    "updated_at" timestamp,
+                    PRIMARY KEY ("user_id", "word_id"),
+                    FOREIGN KEY ("user_id") REFERENCES "users" ("id"),
+                    FOREIGN KEY ("word_id") REFERENCES "words" ("id")
+                );
+                """.trimIndent()
+            ).use { statement ->
+                statement.executeUpdate()
             }
         }
     }
