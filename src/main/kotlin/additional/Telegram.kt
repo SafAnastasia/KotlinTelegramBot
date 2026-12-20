@@ -11,6 +11,11 @@ fun main(args: Array<String>) {
 
     val botToken = args[0]
     val telegramBotService = TelegramBotService(botToken)
+    val dictionaryDataSource = DictionaryDataSource()
+    val wordsFile = File("words.txt")
+    if (wordsFile.exists()) {
+        dictionaryDataSource.updateDictionary(wordsFile)
+    }
     val trainers = mutableMapOf<Long, LearnWordsTrainer>()
     val imageHints = ImageHints()
     val json = Json { ignoreUnknownKeys = true }
@@ -23,7 +28,7 @@ fun main(args: Array<String>) {
             val updates = telegramBotService.getUpdates(offset)
             updates.forEach { update ->
                 offset = update.updateId + 1
-                handleUpdate(update, json, telegramBotService, trainers, imageHints)
+                handleUpdate(update, json, telegramBotService, trainers, imageHints, dictionaryDataSource)
             }
         } catch (e: Exception) {
             println("Ошибка сети: ${e.message}")
@@ -38,6 +43,7 @@ fun handleUpdate(
     telegramBotService: TelegramBotService,
     trainers: MutableMap<Long, LearnWordsTrainer>,
     imageHints: ImageHints,
+    dictionaryDataSource: DictionaryDataSource,
 ) {
     val chatId = update.message?.chat?.id
     val messageText = update.message?.text
@@ -47,7 +53,14 @@ fun handleUpdate(
 
     val userId = chatId ?: callbackChatId ?: return
 
-    val trainer = trainers.getOrPut(userId) { LearnWordsTrainer("$userId.txt") }
+    val trainer = trainers.getOrPut(userId) {
+        LearnWordsTrainer(
+            DatabaseUserDictionary(
+                dataSource = dictionaryDataSource,
+                chatId = userId,
+            )
+        )
+    }
 
     if (chatId != null && document != null) {
         val jsonResponse = telegramBotService.getFile(document.fileId, json)
