@@ -27,7 +27,9 @@ class FileUserDictionary(
         dictionary.filter { it.correctAnswersCount < learningThreshold }
 
     override fun setCorrectAnswersCount(word: String, correctAnswersCount: Int) {
-        dictionary.find { it.original == word }?.let {
+        val original = SqlSafety.validateUserText("FileUserDictionary.setCorrectAnswersCount", word)
+            ?: return
+        dictionary.find { it.original == original }?.let {
             it.correctAnswersCount = correctAnswersCount.coerceAtLeast(0)
             saveDictionary()
         }
@@ -39,9 +41,10 @@ class FileUserDictionary(
     }
 
     override fun addWord(original: String, translate: String): Boolean {
-        val text = original.trim()
-        val translation = translate.trim()
-        if (text.isEmpty() || translation.isEmpty()) return false
+        val text = SqlSafety.validateUserText("FileUserDictionary.addWord.original", original)
+            ?: return false
+        val translation = SqlSafety.validateUserText("FileUserDictionary.addWord.translate", translate)
+            ?: return false
 
         val alreadyExists = dictionary.any { it.original.equals(text, ignoreCase = true) }
         if (alreadyExists) return false

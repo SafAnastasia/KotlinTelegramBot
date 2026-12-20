@@ -1,8 +1,34 @@
 package org.example.additional
 
+
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
+
+enum class SqlComparison(val sql: String) {
+    GREATER_OR_EQUAL(
+        """
+        SELECT w.text, w.translate, COALESCE(ua.correct_answer_count, 0) AS correct_answer_count
+        FROM words w
+        LEFT JOIN user_answers ua
+            ON ua.word_id = w.id
+            AND ua.user_id = (SELECT id FROM users WHERE chat_id = ?)
+        WHERE COALESCE(ua.correct_answer_count, 0) >= ?
+        ORDER BY w.id
+        """.trimIndent()
+    ),
+    LESS(
+        """
+        SELECT w.text, w.translate, COALESCE(ua.correct_answer_count, 0) AS correct_answer_count
+        FROM words w
+        LEFT JOIN user_answers ua
+            ON ua.word_id = w.id
+            AND ua.user_id = (SELECT id FROM users WHERE chat_id = ?)
+        WHERE COALESCE(ua.correct_answer_count, 0) < ?
+        ORDER BY w.id
+        """.trimIndent()
+    ),
+}
 
 /** Только JDBC к data.db. Класс DatabaseUserDictionary в этот файл не класть. */
 class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
@@ -30,9 +56,10 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
                     val parts = line.split(SEPARATOR)
                     if (parts.size < 2) continue
 
-                    val original = parts[0].trim()
-                    val translate = parts[1].trim()
-                    if (original.isEmpty() || translate.isEmpty()) continue
+                    val original = SqlSafety.validateUserText("updateDictionary.original", parts[0])
+                        ?: continue
+                    val translate = SqlSafety.validateUserText("updateDictionary.translate", parts[1])
+                        ?: continue
 
                     statement.setString(1, original)
                     statement.setString(2, translate)
@@ -60,7 +87,7 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
                 VALUES(?, CURRENT_TIMESTAMP, ?)
                 """.trimIndent()
             ).use { insert ->
-                insert.setString(1, username)
+                insert.setString(1, SqlSafety.validateUserText("ensureUser.username", username))
                 insert.setLong(2, chatId)
                 insert.executeUpdate()
             }
@@ -69,8 +96,8 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
 
     fun getSize(): Int {
         connection().use { connection ->
-            connection.createStatement().use { statement ->
-                statement.executeQuery("SELECT COUNT(*) FROM words").use { rs ->
+            connection.prepareStatement("SELECT COUNT(*) FROM words").use { statement ->
+                statement.executeQuery().use { rs ->
                     return if (rs.next()) rs.getInt(1) else 0
                 }
             }
@@ -99,14 +126,13 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
     }
 
     fun getLearnedWords(chatId: Long, learningThreshold: Int): List<Word> =
-        getWordsByThreshold(chatId, learningThreshold, learned = true)
+        getWordsByThreshold(chatId, learningThreshold, SqlComparison.GREATER_OR_EQUAL)
 
     fun getUnlearnedWords(chatId: Long, learningThreshold: Int): List<Word> =
-        getWordsByThreshold(chatId, learningThreshold, learned = false)
+        getWordsByThreshold(chatId, learningThreshold, SqlComparison.LESS)
 
     fun setCorrectAnswersCount(chatId: Long, word: String, correctAnswersCount: Int) {
-        val original = word.trim()
-        if (original.isEmpty()) return
+        val original = SqlSafety.validateUserText("setCorrectAnswersCount.word", word) ?: return
 
         connection().use { connection ->
             val userId = getUserId(connection, chatId) ?: return
@@ -146,9 +172,8 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
     }
 
     fun addWord(original: String, translate: String): Boolean {
-        val text = original.trim()
-        val translation = translate.trim()
-        if (text.isEmpty() || translation.isEmpty()) return false
+        val text = SqlSafety.validateUserText("addWord.original", original) ?: return false
+        val translation = SqlSafety.validateUserText("addWord.translate", translate) ?: return false
 
         connection().use { connection ->
             connection.prepareStatement(
@@ -167,21 +192,10 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
     private fun getWordsByThreshold(
         chatId: Long,
         learningThreshold: Int,
-        learned: Boolean,
+        comparison: SqlComparison,
     ): List<Word> {
-        val comparison = if (learned) ">=" else "<"
-        val sql = """
-            SELECT w.text, w.translate, COALESCE(ua.correct_answer_count, 0) AS correct_answer_count
-            FROM words w
-            LEFT JOIN user_answers ua
-                ON ua.word_id = w.id
-                AND ua.user_id = (SELECT id FROM users WHERE chat_id = ?)
-            WHERE COALESCE(ua.correct_answer_count, 0) $comparison ?
-            ORDER BY w.id
-        """.trimIndent()
-
         connection().use { connection ->
-            connection.prepareStatement(sql).use { statement ->
+            connection.prepareStatement(comparison.sql).use { statement ->
                 statement.setLong(1, chatId)
                 statement.setInt(2, learningThreshold)
                 statement.executeQuery().use { rs ->
@@ -203,40 +217,46 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
 
     private fun createTables() {
         connection().use { connection ->
-            connection.createStatement().use { statement ->
-                statement.executeUpdate("PRAGMA foreign_keys = ON")
-                statement.executeUpdate(
-                    """
-                    CREATE TABLE IF NOT EXISTS "words" (
-                        "id" integer PRIMARY KEY,
-                        "text" varchar UNIQUE,
-                        "translate" varchar
-                    );
-                    """.trimIndent()
-                )
-                statement.executeUpdate(
-                    """
-                    CREATE TABLE IF NOT EXISTS "users" (
-                        "id" integer PRIMARY KEY,
-                        "username" varchar,
-                        "created_at" timestamp,
-                        "chat_id" integer
-                    );
-                    """.trimIndent()
-                )
-                statement.executeUpdate(
-                    """
-                    CREATE TABLE IF NOT EXISTS "user_answers" (
-                        "user_id" integer,
-                        "word_id" integer,
-                        "correct_answer_count" integer,
-                        "updated_at" timestamp,
-                        PRIMARY KEY ("user_id", "word_id"),
-                        FOREIGN KEY ("user_id") REFERENCES "users" ("id"),
-                        FOREIGN KEY ("word_id") REFERENCES "words" ("id")
-                    );
-                    """.trimIndent()
-                )
+            connection.prepareStatement("PRAGMA foreign_keys = ON").use { statement ->
+                statement.execute()
+            }
+            connection.prepareStatement(
+                """
+                CREATE TABLE IF NOT EXISTS "words" (
+                    "id" integer PRIMARY KEY,
+                    "text" varchar UNIQUE,
+                    "translate" varchar
+                );
+                """.trimIndent()
+            ).use { statement ->
+                statement.executeUpdate()
+            }
+            connection.prepareStatement(
+                """
+                CREATE TABLE IF NOT EXISTS "users" (
+                    "id" integer PRIMARY KEY,
+                    "username" varchar,
+                    "created_at" timestamp,
+                    "chat_id" integer
+                );
+                """.trimIndent()
+            ).use { statement ->
+                statement.executeUpdate()
+            }
+            connection.prepareStatement(
+                """
+                CREATE TABLE IF NOT EXISTS "user_answers" (
+                    "user_id" integer,
+                    "word_id" integer,
+                    "correct_answer_count" integer,
+                    "updated_at" timestamp,
+                    PRIMARY KEY ("user_id", "word_id"),
+                    FOREIGN KEY ("user_id") REFERENCES "users" ("id"),
+                    FOREIGN KEY ("word_id") REFERENCES "words" ("id")
+                );
+                """.trimIndent()
+            ).use { statement ->
+                statement.executeUpdate()
             }
         }
     }
@@ -268,5 +288,3 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
         private const val SEPARATOR = "|"
     }
 }
-
-
