@@ -30,9 +30,10 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
                     val parts = line.split(SEPARATOR)
                     if (parts.size < 2) continue
 
-                    val original = parts[0].trim()
-                    val translate = parts[1].trim()
-                    if (original.isEmpty() || translate.isEmpty()) continue
+                    val original = SqlSafety.validateUserText("updateDictionary.original", parts[0])
+                        ?: continue
+                    val translate = SqlSafety.validateUserText("updateDictionary.translate", parts[1])
+                        ?: continue
 
                     statement.setString(1, original)
                     statement.setString(2, translate)
@@ -60,7 +61,7 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
                 VALUES(?, CURRENT_TIMESTAMP, ?)
                 """.trimIndent()
             ).use { insert ->
-                insert.setString(1, username)
+                insert.setString(1, SqlSafety.validateUserText("ensureUser.username", username))
                 insert.setLong(2, chatId)
                 insert.executeUpdate()
             }
@@ -105,8 +106,7 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
         getWordsByThreshold(chatId, learningThreshold, learned = false)
 
     fun setCorrectAnswersCount(chatId: Long, word: String, correctAnswersCount: Int) {
-        val original = word.trim()
-        if (original.isEmpty()) return
+        val original = SqlSafety.validateUserText("setCorrectAnswersCount.word", word) ?: return
 
         connection().use { connection ->
             val userId = getUserId(connection, chatId) ?: return
@@ -146,9 +146,8 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
     }
 
     fun addWord(original: String, translate: String): Boolean {
-        val text = original.trim()
-        val translation = translate.trim()
-        if (text.isEmpty() || translation.isEmpty()) return false
+        val text = SqlSafety.validateUserText("addWord.original", original) ?: return false
+        val translation = SqlSafety.validateUserText("addWord.translate", translate) ?: return false
 
         connection().use { connection ->
             connection.prepareStatement(
@@ -169,16 +168,7 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
         learningThreshold: Int,
         learned: Boolean,
     ): List<Word> {
-        val comparison = if (learned) ">=" else "<"
-        val sql = """
-            SELECT w.text, w.translate, COALESCE(ua.correct_answer_count, 0) AS correct_answer_count
-            FROM words w
-            LEFT JOIN user_answers ua
-                ON ua.word_id = w.id
-                AND ua.user_id = (SELECT id FROM users WHERE chat_id = ?)
-            WHERE COALESCE(ua.correct_answer_count, 0) $comparison ?
-            ORDER BY w.id
-        """.trimIndent()
+        val sql = if (learned) SQL_LEARNED_WORDS else SQL_UNLEARNED_WORDS
 
         connection().use { connection ->
             connection.prepareStatement(sql).use { statement ->
@@ -266,7 +256,25 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
     companion object {
         const val DEFAULT_DB_FILE = "data.db"
         private const val SEPARATOR = "|"
+
+        private const val SQL_LEARNED_WORDS = """
+            SELECT w.text, w.translate, COALESCE(ua.correct_answer_count, 0) AS correct_answer_count
+            FROM words w
+            LEFT JOIN user_answers ua
+                ON ua.word_id = w.id
+                AND ua.user_id = (SELECT id FROM users WHERE chat_id = ?)
+            WHERE COALESCE(ua.correct_answer_count, 0) >= ?
+            ORDER BY w.id
+        """
+
+        private const val SQL_UNLEARNED_WORDS = """
+            SELECT w.text, w.translate, COALESCE(ua.correct_answer_count, 0) AS correct_answer_count
+            FROM words w
+            LEFT JOIN user_answers ua
+                ON ua.word_id = w.id
+                AND ua.user_id = (SELECT id FROM users WHERE chat_id = ?)
+            WHERE COALESCE(ua.correct_answer_count, 0) < ?
+            ORDER BY w.id
+        """
     }
 }
-
-
