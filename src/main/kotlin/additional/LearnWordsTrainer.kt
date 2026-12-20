@@ -4,10 +4,6 @@ import java.io.File
 import java.io.IOException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
-import java.awt.Color
-import java.awt.Font
-import java.awt.image.BufferedImage
-import javax.imageio.ImageIO
 
 @Serializable
 data class Response(
@@ -31,6 +27,14 @@ data class Message(
     val text: String? = null,
     val document: Document? = null,
     val photo: List<PhotoSize>? = null,
+)
+
+@Serializable
+data class CallbackQuery(
+    val id: String,
+    val from: From,
+    val data: String? = null,
+    val message: Message? = null,
 )
 @Serializable
 data class PhotoSize(
@@ -70,14 +74,6 @@ data class Chat(
 )
 
 @Serializable
-data class CallbackQuery(
-    val id: String,
-    val from: From,
-    val data: String? = null,
-    val message: Message? = null
-)
-
-@Serializable
 data class From(
     val id: Long
 )
@@ -89,33 +85,6 @@ data class SendMessageRequest(
     val text: String,
     @SerialName("reply_markup")
     val replyMarkup: ReplyMarkup? = null
-)
-@Serializable
-data class SendMessageResponse(
-    val ok: Boolean,
-    @SerialName("error_code")
-    val errorCode: Int? = null,
-    val description: String? = null,
-    val result: Message? = null,
-)
-@Serializable
-data class EditMessageRequest(
-    @SerialName("chat_id")
-    val chatId: Long,
-    @SerialName("message_id")
-    val messageId: Long,
-    val text: String,
-    @SerialName("reply_markup")
-    val replyMarkup: ReplyMarkup? = null
-)
-
-@Serializable
-data class EditMessageResponse(
-    val ok: Boolean,
-    @SerialName("error_code")
-    val errorCode: Int? = null,
-    val description: String? = null,
-    val result: Message? = null,
 )
 
 @Serializable
@@ -181,26 +150,26 @@ fun Question.asConsoleString(): String {
     return "${this.correctAnswer.original}\n$variants\n0 - выйти в меню"
 }
 
-class LearnWordsTrainer(private val fileName: String = "words.txt") {
+class LearnWordsTrainer(
+    private val userDictionary: IUserDictionary,
+) {
     companion object {
         private const val SEPARATOR = "|"
-        private const val PART = 3
         private const val ANSWER_OPTIONS = 4
         private const val CORRECT_ANSWERS = 3
     }
 
     var question: Question? = null
-    private val dictionary = loadDictionary()
 
     fun getNextQuestion(): Question? {
-        val notLearnedList = dictionary.filter { it.correctAnswersCount < CORRECT_ANSWERS }
+        val notLearnedList = userDictionary.getUnlearnedWords()
         if (notLearnedList.isEmpty()) return null
 
         val questionWords = notLearnedList.shuffled()
             .take(minOf(ANSWER_OPTIONS, notLearnedList.size))
             .toMutableList()
         if (questionWords.size < ANSWER_OPTIONS) {
-            val learnedList = dictionary.filter { it.correctAnswersCount >= CORRECT_ANSWERS }
+            val learnedList = userDictionary.getLearnedWords()
             val need = ANSWER_OPTIONS - questionWords.size
 
             questionWords.addAll(
@@ -221,70 +190,26 @@ class LearnWordsTrainer(private val fileName: String = "words.txt") {
             val correctAnswerId = it.variants.indexOf(it.correctAnswer)
             if (correctAnswerId == userAnswerIndex) {
                 it.correctAnswer.correctAnswersCount++
-                saveDictionary(dictionary)
+                userDictionary.setCorrectAnswersCount(
+                    it.correctAnswer.original,
+                    it.correctAnswer.correctAnswersCount,
+                )
                 true
             } else false
         } ?: false
     }
 
     fun getStatistics(): Statistics {
-        val totalCount = dictionary.size
-        val learnedCount = dictionary.count { it.correctAnswersCount >= CORRECT_ANSWERS }
+        val totalCount = userDictionary.getSize()
+        val learnedCount = userDictionary.getNumOfLearnedWords()
         val percent = if (totalCount > 0) {
             (learnedCount.toDouble() / totalCount * 100).toInt()
         } else 0
         return Statistics(totalCount, learnedCount, percent)
     }
 
-    private fun loadDictionary(): MutableList<Word> {
-        val wordsFile = File(fileName)
-        val dictionary = mutableListOf<Word>()
-
-        try {
-            if (!wordsFile.exists()) wordsFile.createNewFile()
-            if (wordsFile.readText().isBlank()) {
-                wordsFile.writeText("hello|привет|0\n")
-                wordsFile.appendText("dog|собака|0\n")
-                wordsFile.appendText("cat|кошка|0\n")
-            }
-            val lines: List<String> = wordsFile.readLines()
-
-            for (line in lines) {
-                if (line.isBlank()) continue
-                val parts = line.split(SEPARATOR)
-                if (parts.size < PART) continue
-
-                val word = Word(
-                    original = parts[0],
-                    translate = parts[1],
-                    correctAnswersCount = parts[2].toInt()
-                )
-                dictionary.add(word)
-            }
-        } catch (e: IOException) {
-            println("Ошибка при работе с файлом: ${e.message}")
-        }
-        return dictionary
-    }
-
-    private fun saveDictionary(dictionary: List<Word>) {
-        val wordsFile = File(fileName)
-
-        try {
-            val content = buildString {
-                for (word in dictionary) {
-                    append("${word.original}|${word.translate}|${word.correctAnswersCount}\n")
-                }
-            }
-            wordsFile.writeText(content)
-        } catch (e: IOException) {
-            println("Ошибка при сохранении словаря: ${e.message}")
-        }
-    }
-
     fun resetProgress() {
-        dictionary.forEach { it.correctAnswersCount = 0 }
-        saveDictionary(dictionary)
+        userDictionary.resetUserProgress()
         question = null
     }
 
@@ -299,17 +224,13 @@ class LearnWordsTrainer(private val fileName: String = "words.txt") {
                 val translate = parts[1].trim()
                 if (original.isEmpty() || translate.isEmpty()) continue
 
-                val alreadyExists = dictionary.any { it.original.equals(original, ignoreCase = true) }
-                if (alreadyExists) continue
-
-                dictionary.add(Word(original = original, translate = translate))
-                addedCount++
+                if (userDictionary.addWord(original, translate)) {
+                    addedCount++
+                }
             }
         } catch (e: IOException) {
             println("Ошибка при чтении файла импорта: ${e.message}")
         }
-
-        if (addedCount > 0) saveDictionary(dictionary)
         return addedCount
     }
 }
@@ -363,39 +284,9 @@ class ImageHints(private val fileName: String = "images.txt") {
             if (word.isEmpty() || path.isEmpty()) continue
 
             val fileId = parts.getOrNull(2)?.trim()?.takeIf { it.isNotEmpty() }
-            val hint = ImageHint(word, path, fileId)
-            ensureHintImage(hint.path, hint.word)
-            result.add(hint)
+            result.add(ImageHint(word, path, fileId))
         }
         return result
-    }
-    private fun ensureHintImage(path: String, word: String) {
-        val file = File(path)
-        if (file.exists()) return
-        file.parentFile?.mkdirs()
-        try {
-            val width = 640
-            val height = 480
-            val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
-            val graphics = image.createGraphics()
-            try {
-                graphics.color = Color(255, 214, 102)
-                graphics.fillRect(0, 0, width, height)
-                graphics.color = Color.WHITE
-                graphics.fillRect(80, 110, 480, 260)
-                graphics.color = Color(20, 50, 110)
-                graphics.font = Font("SansSerif", Font.BOLD, 72)
-                val label = word.lowercase()
-                val textWidth = graphics.fontMetrics.stringWidth(label)
-                graphics.drawString(label, (width - textWidth) / 2, 270)
-            } finally {
-                graphics.dispose()
-            }
-            ImageIO.write(image, "jpg", file)
-            println("Создана картинка-подсказка: ${file.path}")
-        } catch (e: Exception) {
-            println("Не удалось создать картинку $path: ${e.message}")
-        }
     }
 
     private fun save() {
@@ -408,3 +299,4 @@ class ImageHints(private val fileName: String = "images.txt") {
     }
 
 }
+
