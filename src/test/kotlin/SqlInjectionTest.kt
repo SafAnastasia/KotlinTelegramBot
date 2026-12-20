@@ -1,6 +1,5 @@
-import org.example.additional.DatabaseUserDictionary
-import org.example.additional.DictionaryDataSource
-import org.example.additional.SqlSafety
+package org.example.additional
+
 import java.io.File
 import java.sql.DriverManager
 import kotlin.io.path.createTempDirectory
@@ -24,6 +23,9 @@ class SqlInjectionTest {
         val source = File("src/main/kotlin/additional/DictionaryDataSource.kt").readText()
         assertFalse(source.contains("\$comparison"))
         assertFalse(source.contains("WHERE COALESCE(ua.correct_answer_count, 0) \$"))
+        assertTrue(source.contains("enum class SqlComparison"))
+        assertTrue(source.contains("GREATER_OR_EQUAL"))
+        assertTrue(source.contains("SqlComparison.LESS"))
         assertTrue(source.contains("WHERE COALESCE(ua.correct_answer_count, 0) >= ?"))
         assertTrue(source.contains("WHERE COALESCE(ua.correct_answer_count, 0) < ?"))
     }
@@ -117,6 +119,29 @@ class SqlInjectionTest {
         assertEquals(1, user.getUnlearnedWords().size)
         assertTablesExist(dbFile)
         assertLogged("ensureUser")
+    }
+
+    @Test
+    fun `addWord accepts or as a normal word`() {
+        val dbFile = tempDb()
+        val dataSource = DictionaryDataSource(dbFile.absolutePath)
+        assertTrue(dataSource.addWord("or", "или"))
+        assertEquals(1, dataSource.getSize())
+        assertEquals("или", translateOf(dbFile, "or"))
+        assertTrue(SqlSafety.suspiciousEvents.isEmpty())
+    }
+
+    @Test
+    fun `setCorrectAnswersCount accepts and as a normal word`() {
+        val dbFile = tempDb()
+        val dataSource = DictionaryDataSource(dbFile.absolutePath)
+        assertTrue(dataSource.addWord("and", "и"))
+        val user = DatabaseUserDictionary(dataSource, chatId = 111L, username = "nastya")
+        user.setCorrectAnswersCount("and", 3)
+        assertEquals(1, user.getNumOfLearnedWords())
+        assertEquals(listOf("and"), user.getLearnedWords().map { it.original })
+        assertEquals(3, user.getLearnedWords().single().correctAnswersCount)
+        assertTrue(SqlSafety.suspiciousEvents.isEmpty())
     }
 
     @Test

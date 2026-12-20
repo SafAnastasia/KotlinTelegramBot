@@ -1,8 +1,34 @@
 package org.example.additional
 
+
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
+
+enum class SqlComparison(val sql: String) {
+    GREATER_OR_EQUAL(
+        """
+        SELECT w.text, w.translate, COALESCE(ua.correct_answer_count, 0) AS correct_answer_count
+        FROM words w
+        LEFT JOIN user_answers ua
+            ON ua.word_id = w.id
+            AND ua.user_id = (SELECT id FROM users WHERE chat_id = ?)
+        WHERE COALESCE(ua.correct_answer_count, 0) >= ?
+        ORDER BY w.id
+        """.trimIndent()
+    ),
+    LESS(
+        """
+        SELECT w.text, w.translate, COALESCE(ua.correct_answer_count, 0) AS correct_answer_count
+        FROM words w
+        LEFT JOIN user_answers ua
+            ON ua.word_id = w.id
+            AND ua.user_id = (SELECT id FROM users WHERE chat_id = ?)
+        WHERE COALESCE(ua.correct_answer_count, 0) < ?
+        ORDER BY w.id
+        """.trimIndent()
+    ),
+}
 
 /** Только JDBC к data.db. Класс DatabaseUserDictionary в этот файл не класть. */
 class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
@@ -100,10 +126,10 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
     }
 
     fun getLearnedWords(chatId: Long, learningThreshold: Int): List<Word> =
-        getWordsByThreshold(chatId, learningThreshold, learned = true)
+        getWordsByThreshold(chatId, learningThreshold, SqlComparison.GREATER_OR_EQUAL)
 
     fun getUnlearnedWords(chatId: Long, learningThreshold: Int): List<Word> =
-        getWordsByThreshold(chatId, learningThreshold, learned = false)
+        getWordsByThreshold(chatId, learningThreshold, SqlComparison.LESS)
 
     fun setCorrectAnswersCount(chatId: Long, word: String, correctAnswersCount: Int) {
         val original = SqlSafety.validateUserText("setCorrectAnswersCount.word", word) ?: return
@@ -166,12 +192,10 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
     private fun getWordsByThreshold(
         chatId: Long,
         learningThreshold: Int,
-        learned: Boolean,
+        comparison: SqlComparison,
     ): List<Word> {
-        val sql = if (learned) SQL_LEARNED_WORDS else SQL_UNLEARNED_WORDS
-
         connection().use { connection ->
-            connection.prepareStatement(sql).use { statement ->
+            connection.prepareStatement(comparison.sql).use { statement ->
                 statement.setLong(1, chatId)
                 statement.setInt(2, learningThreshold)
                 statement.executeQuery().use { rs ->
@@ -262,25 +286,5 @@ class DictionaryDataSource(private val dbFilePath: String = DEFAULT_DB_FILE) {
     companion object {
         const val DEFAULT_DB_FILE = "data.db"
         private const val SEPARATOR = "|"
-
-        private const val SQL_LEARNED_WORDS = """
-            SELECT w.text, w.translate, COALESCE(ua.correct_answer_count, 0) AS correct_answer_count
-            FROM words w
-            LEFT JOIN user_answers ua
-                ON ua.word_id = w.id
-                AND ua.user_id = (SELECT id FROM users WHERE chat_id = ?)
-            WHERE COALESCE(ua.correct_answer_count, 0) >= ?
-            ORDER BY w.id
-        """
-
-        private const val SQL_UNLEARNED_WORDS = """
-            SELECT w.text, w.translate, COALESCE(ua.correct_answer_count, 0) AS correct_answer_count
-            FROM words w
-            LEFT JOIN user_answers ua
-                ON ua.word_id = w.id
-                AND ua.user_id = (SELECT id FROM users WHERE chat_id = ?)
-            WHERE COALESCE(ua.correct_answer_count, 0) < ?
-            ORDER BY w.id
-        """
     }
 }

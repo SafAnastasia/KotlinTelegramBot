@@ -6,7 +6,11 @@ object SqlSafety {
     private val safeText = Regex("""^[\p{L}\p{N} _\-]+$""")
     private val sqlMeta = Regex("""['"`;\\]|--|/\*|\*/""")
     private val sqlKeyword = Regex(
-        """\b(union|select|insert|update|delete|drop|alter|exec|or|and)\b""",
+        """\b(union|select|insert|update|delete|drop|alter|exec)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val sqlTautology = Regex(
+        """\b(or|and)\b\s+\d+\s*=\s*\d+""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -24,6 +28,7 @@ object SqlSafety {
         if (value.isEmpty() || value.length > MAX_TEXT_LENGTH) return false
         if (sqlMeta.containsMatchIn(value)) return false
         if (sqlKeyword.containsMatchIn(value)) return false
+        if (sqlTautology.containsMatchIn(value)) return false
         return safeText.matches(value)
     }
 
@@ -36,3 +41,4 @@ object SqlSafety {
         return null
     }
 }
+
