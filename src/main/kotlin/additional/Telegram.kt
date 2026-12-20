@@ -83,17 +83,30 @@ fun handleUpdate(
     }
 
     if (callbackChatId != null) {
+        telegramBotService.rememberMessageId(
+            callbackChatId,
+            update.callbackQuery?.message?.messageId
+        )
         when {
             callbackData == TelegramBotService.LEARN_WORDS_CLICKED -> {
-                checkNextQuestionAndSend(trainer, telegramBotService, callbackChatId, imageHints)
+                checkNextQuestionAndSend(
+                    trainer,
+                    telegramBotService,
+                    callbackChatId,
+                    imageHints,
+                )
             }
 
             callbackData == TelegramBotService.STATISTICS_CLICKED -> {
                 val statistics = trainer.getStatistics()
-                telegramBotService.sendMessage(
-                    callbackChatId,
+                val text =
                     "Выучено ${statistics.learnedCount} из ${statistics.totalCount} слов | ${statistics.percent}%"
-                )
+                val lastMessageId = telegramBotService.lastMessageId(callbackChatId)
+                val edited = lastMessageId != null &&
+                        telegramBotService.editMessage(callbackChatId, lastMessageId, text)
+                if (!edited) {
+                    telegramBotService.sendMessage(callbackChatId, text)
+                }
             }
 
             callbackData != null && callbackData.startsWith(TelegramBotService.CALLBACK_DATA_ANSWER_PREFIX) -> {
@@ -110,7 +123,12 @@ fun handleUpdate(
                     )
                 }
 
-                checkNextQuestionAndSend(trainer, telegramBotService, callbackChatId, imageHints)
+                checkNextQuestionAndSend(
+                    trainer,
+                    telegramBotService,
+                    callbackChatId,
+                    imageHints,
+                )
             }
 
             callbackData == TelegramBotService.RESET_CLICKED -> {
@@ -131,8 +149,14 @@ fun checkNextQuestionAndSend(
     imageHints: ImageHints,
 ) {
     val question = trainer.getNextQuestion()
+    val lastMessageId = telegramBotService.lastMessageId(chatId)
     if (question == null) {
-        telegramBotService.sendMessage(chatId, "Вы выучили все слова в базе")
+        val text = "Вы выучили все слова в базе"
+        val edited = lastMessageId != null &&
+                telegramBotService.editMessage(chatId, lastMessageId, text)
+        if (!edited) {
+            telegramBotService.sendMessage(chatId, text)
+        }
         return
     }
 
@@ -147,6 +171,10 @@ fun checkNextQuestionAndSend(
             println("Не удалось отправить подсказку: ${e.message}")
         }
     }
-    telegramBotService.sendQuestion(chatId, question)
-}
 
+    val edited = lastMessageId != null &&
+            telegramBotService.editQuestion(chatId, lastMessageId, question)
+    if (!edited) {
+        telegramBotService.sendQuestion(chatId, question)
+    }
+}
